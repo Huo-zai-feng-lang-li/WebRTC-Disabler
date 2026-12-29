@@ -11,12 +11,13 @@ const spoofSrc = fs.readFileSync(path.join(ROOT, 'spoof.js'), 'utf8');
 const bgSrc = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
 
 function makeEnv(stored = {}) {
-  const calls = { register: [], update: [], rules: [] };
+  const calls = { reads: 0, register: [], update: [], rules: [] };
   const listeners = { installed: [], startup: [], changed: [], message: [] };
   const chrome = {
     storage: {
       local: {
         get(arg, cb) {
+          calls.reads++;
           const data = Object.assign({}, stored);
           if (typeof cb === 'function') { cb(data); return; }
           return Promise.resolve(data);
@@ -82,6 +83,27 @@ function gate(env, host) {
     const t = setTimeout(() => reject(new Error('gate 超时: ' + host)), 1000);
     fn({ type: 'wds-gate', host }, {}, (resp) => { clearTimeout(t); resolve(resp); });
   });
+}
+
+function apply(env, cfg) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('wds-apply 超时')), 1000);
+    const pending = env.listeners.message[0]({ type: 'wds-apply', cfg }, {}, response => {
+      clearTimeout(timer);
+      resolve(response.ok);
+    });
+    if (pending !== true) {
+      clearTimeout(timer);
+      reject(new Error('wds-apply 没有保持异步通道'));
+    }
+  });
+}
+
+function hold() {
+  let enter, release;
+  const started = new Promise(resolve => { enter = resolve; });
+  const done = new Promise(resolve => { release = resolve; });
+  return { started, release, wait() { enter(); return done; } };
 }
 
 async function boot(stored) {
@@ -185,6 +207,121 @@ test('BG8 global 模式下 gate 对所有 host 都返回伪装', async () => {
   const env = await boot({ mode: 'global' });
   for (const h of ['taobao.com', 'localhost', '192.168.1.1', 'tiktok.com', 'example.com']) {
     eq((await gate(env, h)).spoof, true, h);
+  }
+});
+
+test('BG9 三档 RTC 初始模式随 MAIN 注册，默认不增文件', async () => {
+  for (const mode of ['split', 'global']) {
+    for (const webrtcMode of ['spoof', 'off', 'disable']) {
+      const cfg = { mode, webrtcMode };
+      const env = makeEnv(cfg);
+      eq(await apply(env, cfg), true);
+      const files = env.calls.update[0][0].js;
+      const rtc = webrtcMode === 'spoof' ? '' : `rtc-${webrtcMode}.js,`;
+      eq(files.join(','), `domains.js,mode-${mode}.js,${rtc}spoof.js`);
+      if (rtc) {
+        const page = {};
+        vm.runInNewContext(fs.readFileSync(path.join(ROOT, files[2]), 'utf8'), page);
+        eq(page.__WDS_RTC_MODE, webrtcMode);
+      }
+    }
+  }
+});
+
+test('BG10 同轮启动、变更和保存共用一次读取，两个注册及规则完成后才回执', async () => {
+  const cfg = { mode: 'global', langHeader: EN };
+  const env = makeEnv(cfg);
+  const { chrome } = env.sandbox;
+  const steps = { 'spoof-main': hold(), 'spoof-boot': hold(), rules: hold() };
+  const order = [];
+  chrome.scripting.updateContentScripts = async () => { throw new Error('首次注册'); };
+  chrome.scripting.registerContentScripts = async ([s]) => {
+    await steps[s.id].wait();
+    order.push(s.id);
+  };
+  chrome.declarativeNetRequest.updateDynamicRules = async () => {
+    await steps.rules.wait();
+    order.push('rules');
+  };
+  env.listeners.startup[0]();
+  env.listeners.changed[0]({}, 'local');
+  const result = apply(env, cfg).then(ok => { order.push('reply'); return ok; });
+  const finished = [];
+  for (const [id, step] of Object.entries(steps)) {
+    await Promise.race([step.started, result]);
+    eq(order.join(','), finished.join(','), '等待 ' + id);
+    step.release();
+    finished.push(id);
+  }
+  eq(await result, true);
+  eq(order.join(','), 'spoof-main,spoof-boot,rules,reply');
+  eq(env.calls.reads, 1);
+});
+
+test('BG11 同步中提交新配置：每轮只有一份快照，串行收尾，旧保存不能报成功', async () => {
+  const first = { mode: 'global', webrtcMode: 'off', langHeader: EN };
+  const next = { mode: 'split', webrtcMode: 'disable', langHeader: 'ja-JP' };
+  const stored = { ...first };
+  const env = makeEnv(stored);
+  const { chrome } = env.sandbox;
+  const main = hold();
+  const order = [];
+  chrome.scripting.updateContentScripts = async ([s]) => {
+    order.push(s.js[1] || s.js[0]);
+    if (order.length === 1) await main.wait();
+  };
+  chrome.declarativeNetRequest.updateDynamicRules = async ({ addRules }) => {
+    order.push(headerFor(addRules, 'https://example.com/'), headerFor(addRules, 'https://site.cn/'));
+  };
+  const oldResult = apply(env, first);
+  await Promise.race([main.started, oldResult]);
+  Object.assign(stored, next);
+  env.listeners.changed[0]({}, 'local');
+  const newResult = apply(env, next);
+  main.release();
+  eq(await oldResult, false);
+  eq(await newResult, true);
+  eq(env.calls.reads, 2);
+  eq(order.join('|'), ['mode-global.js', 'boot.js', EN, EN, 'mode-split.js', 'boot.js', 'ja-JP', ZH].join('|'));
+});
+
+test('BG12 正在更新时收到相同通知不重复注册，按字段值核对回执', async () => {
+  const cfg = { langList: ['en-US', 'en'], tz: 'UTC' };
+  const env = makeEnv({ ...cfg, extra: true });
+  const rules = hold();
+  env.sandbox.chrome.declarativeNetRequest.updateDynamicRules = async opts => {
+    env.calls.rules.push(opts);
+    await rules.wait();
+  };
+  const first = apply(env, cfg);
+  await Promise.race([rules.started, first]);
+  env.listeners.changed[0]({}, 'local');
+  const same = apply(env, { tz: 'UTC', langList: [...cfg.langList] });
+  const stale = apply(env, { ...cfg, langList: ['en'] });
+  rules.release();
+  eq(await first, true);
+  eq(await same, true);
+  eq(await stale, false);
+  eq(env.calls.update.length, 2);
+  eq(env.calls.rules.length, 1);
+});
+
+test('BG13 读取、MAIN、启动桥或规则失败均返回失败，相同保存可重试', async () => {
+  for (const stage of ['read', 'spoof-main', 'spoof-boot', 'rules']) {
+    const cfg = { mode: 'split', webrtcMode: 'off' };
+    const env = makeEnv(cfg);
+    const { chrome } = env.sandbox;
+    env.sandbox.console = { error() {} };
+    let failing = true;
+    function check(name) {
+      if (failing && name === stage) throw new Error(stage);
+    }
+    chrome.storage.local.get = async () => { check('read'); return cfg; };
+    chrome.scripting.updateContentScripts = chrome.scripting.registerContentScripts = async ([s]) => check(s.id);
+    chrome.declarativeNetRequest.updateDynamicRules = async () => check('rules');
+    eq(await apply(env, cfg), false, stage);
+    failing = false;
+    eq(await apply(env, cfg), true, stage);
   }
 });
 

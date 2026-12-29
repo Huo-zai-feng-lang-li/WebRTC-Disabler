@@ -1,5 +1,5 @@
 /**
- * boot.js — 隔离世界内容脚本（v3.12）
+ * boot.js — 隔离世界内容脚本（v3.13）
  *
  * 职责：先向后台确认本页是否需要伪装（split 下国内/本地直接退出，不建立任何通道），
  *      再读 chrome.storage，与 spoof.js 完成一次性令牌握手，把配置和源码交给 MAIN world。
@@ -81,24 +81,28 @@
       } catch (e) { /* 页面销毁等异常忽略 */ }
     }
 
-    chrome.storage.local.get(null, function (cfg) {
-      Promise.all([
-        fetch(chrome.runtime.getURL('domains.js')).then(function (r) { return r.text(); }),
-        fetch(chrome.runtime.getURL('spoof.js')).then(function (r) { return r.text(); })
-      ]).then(function (parts) {
-        payload = { cfg: cfg, parts: parts };
-        send();
-      }).catch(function () {
-        payload = { cfg: cfg, parts: null };
-        send();
-      }).then(function () {
-        timer = setInterval(function () {
-          if (done) return;
-          if (++tries > MAX_TRIES) { cleanup(); return; }
+    try {
+      chrome.storage.local.get(null, function (cfg) {
+        // 读取失败不发送配置，保留页面已按注册模式初始化的 WebRTC 状态。
+        if (chrome.runtime.lastError || !cfg || typeof cfg !== 'object') { cleanup(); return; }
+        Promise.all([
+          fetch(chrome.runtime.getURL('domains.js')).then(function (r) { return r.text(); }),
+          fetch(chrome.runtime.getURL('spoof.js')).then(function (r) { return r.text(); })
+        ]).then(function (parts) {
+          payload = { cfg: cfg, parts: parts };
           send();
-        }, 100);
+        }).catch(function () {
+          payload = { cfg: cfg, parts: null };
+          send();
+        }).then(function () {
+          timer = setInterval(function () {
+            if (done) return;
+            if (++tries > MAX_TRIES) { cleanup(); return; }
+            send();
+          }, 100);
+        });
       });
-    });
+    } catch (e) { cleanup(); }
   }
 
   needsSpoof(function (need) { if (need) start(); });

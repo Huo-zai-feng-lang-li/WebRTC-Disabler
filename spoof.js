@@ -1,11 +1,11 @@
 /**
- * WebRTC Disabler —— MAIN world 注入脚本（v3.12）。
+ * WebRTC Disabler —— MAIN world 注入脚本（v3.13）。
  *
- * 注入方式：background 注册文件序列（domains.js → mode-*.js → spoof.js），三者同处 MAIN world：
+ * 注入方式：background 注册文件序列（domains.js → mode-*.js → 可选 rtc-*.js → spoof.js），同处 MAIN world：
  *   - domains.js 写入 window.__WDS_LISTS，spoof 读取后立即删除；
- *   - mode-*.js 写入 window.__WDS_MODE，spoof 读取后立即删除；
+ *   - mode-*.js 和非默认 rtc-*.js 写入 __WDS_MODE 和 __WDS_RTC_MODE，spoof 读取后立即删除；
  *   - 配置由隔离世界的 boot.js 读 storage 后经"一次性令牌"消息下发，页面拿不到令牌、无法伪造。
- * 妥协点：配置到达前（通常 <1ms，页面脚本尚未执行）先按默认值工作，令牌只存在于两个内容脚本之间。
+ * 配置到达前按注册时的分流和 WebRTC 模式工作，其他选项先使用默认值。
  *
  * 安全约束：
  * - 不向页面暴露任何全局名（无 __spoofNatives / __applySpoofConfig / __fakeRTC）。
@@ -40,11 +40,17 @@
   var FOREIGN_LIST = (LISTS && Array.isArray(LISTS.foreign)) ? LISTS.foreign
     : ((typeof FOREIGN_DOMAINS !== 'undefined' && FOREIGN_DOMAINS) ? FOREIGN_DOMAINS : []);
   var MODE = takeGlobal('__WDS_MODE', 'split') === 'global' ? 'global' : 'split';
+  var RTC_MODE = takeGlobal('__WDS_RTC_MODE', DEFAULTS.webrtcMode);
+  var NativeDTF = root.Intl && root.Intl.DateTimeFormat;
 
   /** 归一化存储配置：非法值一律回退默认，避免空 tz/lang 造成指纹断裂。 */
   function normalizeConfig(raw) {
     var c = Object.assign({}, DEFAULTS, raw && typeof raw === 'object' ? raw : {});
+    if (c.webrtcMode !== 'off' && c.webrtcMode !== 'disable') c.webrtcMode = DEFAULTS.webrtcMode;
     if (typeof c.tz !== 'string' || !c.tz) c.tz = DEFAULTS.tz;
+    else if (c.tz !== DEFAULTS.tz) {
+      try { new NativeDTF('en-US', { timeZone: c.tz }); } catch (e) { c.tz = DEFAULTS.tz; }
+    }
     if (typeof c.lang !== 'string' || !c.lang) c.lang = DEFAULTS.lang;
     if (!Array.isArray(c.langList) || !c.langList.length) c.langList = [c.lang, c.lang.split('-')[0]];
     if (!isFinite(c.geoLat)) c.geoLat = DEFAULTS.geoLat;
@@ -52,8 +58,7 @@
     return c;
   }
 
-  var current = normalizeConfig(typeof CFG === 'object' && CFG ? CFG : null);
-  if (typeof CFG !== 'object' || !CFG) current.mode = MODE;
+  var current = normalizeConfig(typeof CFG === 'object' && CFG ? CFG : { mode: MODE, webrtcMode: RTC_MODE });
 
   var TOKEN_ATTR = 'data-wds-k';
 
@@ -106,7 +111,7 @@
     var h = host.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
     if (h.indexOf(':') >= 0) {
       if (h === '::1' || h === '::' || h === '0:0:0:0:0:0:0:1') return true;
-      if (/^fe[89ab][0-9a-f]{2}:/.test(h) || /^f[cd][0-9a-f]{2}:/.test(h)) return true;
+      if (/^fe[89ab][0-9a-f]:/.test(h) || /^f[cd][0-9a-f]{2}:/.test(h)) return true;
       if (h.indexOf('::ffff:') === 0) return isLocalIntranet(h.slice(7));
       return false;
     }
@@ -163,7 +168,9 @@
       if (el && el.getAttribute(TOKEN_ATTR) === d.token) el.removeAttribute(TOKEN_ATTR);
     } catch (e) { /* 忽略 */ }
     if (typeof d.src === 'string' && d.src) SELF_SRC = d.src;
+    var prevRtcMode = current.webrtcMode;
     Object.assign(current, normalizeConfig(d.cfg));
+    if (current.webrtcMode !== prevRtcMode) applyRtc();
     offsetCache.clear();
     offsetDtf = null;
     nameDtf = null;
@@ -182,7 +189,7 @@
   var NativeDate = root.Date;
   var dateProto = NativeDate.prototype;
   var natives = {
-    DTF: root.Intl && root.Intl.DateTimeFormat,
+    DTF: NativeDTF,
     dateToString: dateProto.toString,
     dateGetTZO: dateProto.getTimezoneOffset,
     dateToLocaleString: dateProto.toLocaleString,
@@ -191,8 +198,11 @@
     dateParse: NativeDate.parse,
     dateUTC: NativeDate.UTC,
     dateNow: NativeDate.now,
-    RTC: root.RTCPeerConnection,
-    webkitRTC: root.webkitRTCPeerConnection
+    rtc: {
+      RTCPeerConnection: root.RTCPeerConnection,
+      webkitRTCPeerConnection: root.webkitRTCPeerConnection,
+      mozRTCPeerConnection: root.mozRTCPeerConnection
+    }
   };
   var realLocale = 'en-US';
   try { realLocale = natives.DTF().resolvedOptions().locale || 'en-US'; } catch (e) { /* 保持默认 */ }
@@ -279,13 +289,16 @@
     return new NativeDate(date.getTime() - offsetMinutesFor(date) * 60000);
   }
 
-  /** 墙钟（视为 UTC 的毫秒数）→ 目标时区下的真实时间戳；迭代一次以跨过 DST 边界。 */
+  /** 墙钟（视为 UTC 的毫秒数）→ 目标时区下的真实时间戳。 */
   function wallToUtc(wall) {
-    var off = offsetMinutesFor(new NativeDate(wall));
-    var t = wall + off * 60000;
-    var off2 = offsetMinutesFor(new NativeDate(t));
-    if (off2 !== off) t = wall + off2 * 60000;
-    return t;
+    if (wall !== wall) return NaN;
+    var before = offsetMinutesFor(new NativeDate(wall - 86400000));
+    var after = offsetMinutesFor(new NativeDate(wall + 86400000));
+    var first = new NativeDate(wall + before * 60000);
+    // 重叠时优先跳变前的较早时刻；缺失时两者都不匹配，沿用旧偏移即按差值顺延。
+    if (before === after || offsetMinutesFor(first) === before) return first.getTime();
+    var second = new NativeDate(wall + after * 60000);
+    return (offsetMinutesFor(second) === after ? second : first).getTime();
   }
 
   var LOCAL_GET = {
@@ -338,13 +351,14 @@
 
   /** 用目标时区解释本地时间字符串；date-only 与显式时区字符串保持原生语义。 */
   function parseInSpoofTz(str) {
-    var t = natives.dateParse(str);
+    var s = ''.concat(str);  // 与原生一样只转换一次，Symbol 抛出 TypeError
+    if (/^(?:\d{4}|[+-]\d{6})(?:-\d{2}){0,2}$/.test(s.trim())) return natives.dateParse(s);
+    if (/Z\s*$|GMT|UTC/i.test(s)) return natives.dateParse(s);
+    if (/[+-]\d{2}:?\d{2}\s*(\([^)]*\))?\s*$/.test(s)) return natives.dateParse(s);
+    // 先按 UTC 读出原始墙钟，避免主机时区把缺失的小时提前顺延。
+    if (/[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/i.test(s)) return wallToUtc(natives.dateParse(s + 'Z'));
+    var t = natives.dateParse(s);
     if (t !== t) return NaN;
-    var s = String(str).trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return t;                    // 规范：date-only 按 UTC
-    if (/[zZ]$/.test(s)) return t;
-    if (/[+-]\d{2}:?\d{2}\s*(\([^)]*\))?$/.test(s)) return t;       // 自带 ±HH:MM
-    if (/(GMT|UTC)/i.test(s)) return t;
     var realOff = natives.dateGetTZO.call(new NativeDate(t));
     return wallToUtc(t - realOff * 60000);
   }
@@ -432,17 +446,10 @@
     // 构造器：多参数数字形式与单字符串形式都按目标时区解释本地时间
     function SpoofDate(y, m, d, h, mi, s, ms) {
       if (!new.target) return dateProto.toString.call(new NativeDate());
-      var n = arguments.length;
-      if (n === 0) return new NativeDate();
-      if (n === 1) {
-        if (typeof y === 'string') return new NativeDate(SpoofDate.parse(y));
-        return new NativeDate(y);
-      }
-      var wall = natives.dateUTC(
-        y, m, d === undefined ? 1 : d, h === undefined ? 0 : h,
-        mi === undefined ? 0 : mi, s === undefined ? 0 : s, ms === undefined ? 0 : ms
-      );
-      return new NativeDate(wallToUtc(wall));
+      var args = arguments;
+      if (args.length > 1) args = [wallToUtc(natives.dateUTC.apply(null, args))];
+      else if (typeof y === 'string') args = [SpoofDate.parse(y)];
+      return Reflect.construct(NativeDate, args, new.target);
     }
     SpoofDate.parse = setMeta(parseInSpoofTz, 'parse', 1);
     SpoofDate.UTC = natives.dateUTC;
@@ -490,7 +497,7 @@
         var C = root.Intl[name];
         if (typeof C !== 'function') return;
         root.Intl[name] = wrapLocaleCtor(
-          C, name, name === 'DateTimeFormat', name === 'DateTimeFormat' || name === 'NumberFormat'
+          C, name, name === 'DateTimeFormat', name === 'DateTimeFormat' || name === 'NumberFormat' || name === 'Collator'
         );
       });
   }
@@ -532,21 +539,27 @@
     if (!proto) return;
     var timers = new Map();
     var seq = 1;
-    var getCurrentPosition = setMeta(function (success) {
-      setTimeout(function () { if (typeof success === 'function') success(makePosition()); }, 100);
+    function requestPosition(success, error, options, id) {
+      var timeout = options && options.timeout !== undefined ? Math.max(0, Number(options.timeout) || 0) : Infinity;
+      var delay = 100;
+      var timer = setTimeout(function () {
+        if (id !== undefined) timers.delete(id);
+        if (timeout < delay) {
+          if (typeof error === 'function') error({ code: 3, message: 'Timeout expired', TIMEOUT: 3 });
+        } else if (typeof success === 'function') success(makePosition());
+      }, Math.min(timeout, delay));
+      if (id !== undefined) timers.set(id, timer);
+    }
+    var getCurrentPosition = setMeta(function (success, error, options) {
+      requestPosition(success, error, options);
     }, 'getCurrentPosition', 1);
-    var watchPosition = setMeta(function (success) {
+    var watchPosition = setMeta(function (success, error, options) {
       var id = seq++;
-      var t = setTimeout(function () {
-        timers.delete(id);
-        if (typeof success === 'function') success(makePosition());
-      }, 100);
-      timers.set(id, t);
+      requestPosition(success, error, options, id);
       return id;
     }, 'watchPosition', 1);
     var clearWatch = setMeta(function (id) {
-      var t = timers.get(id);
-      if (t) { clearTimeout(t); timers.delete(id); }
+      if (timers.has(id)) { clearTimeout(timers.get(id)); timers.delete(id); }
     }, 'clearWatch', 1);
     proto.getCurrentPosition = getCurrentPosition;
     proto.watchPosition = watchPosition;
@@ -633,16 +646,21 @@
     return s;
   }
 
+  var rtcWrapper;
   function applyRtc() {
-    if (current.webrtcMode === 'disable') {
-      if (natives.RTC) root.RTCPeerConnection = undefined;
-      if (natives.webkitRTC) root.webkitRTCPeerConnection = undefined;
-      return;
-    }
-    if (current.webrtcMode !== 'spoof') return;      // off：保留原生
-    if (typeof natives.RTC !== 'function') return;   // Worker 等无 RTC 环境，不凭空造构造器
+    Object.keys(natives.rtc).forEach(function (name) {
+      var ctor = natives.rtc[name];
+      if (typeof ctor !== 'function') return;
+      if (current.webrtcMode === 'spoof') {
+        if (!rtcWrapper) rtcWrapper = buildRtc(ctor);
+        root[name] = rtcWrapper;
+      } else {
+        root[name] = current.webrtcMode === 'off' ? ctor : undefined;
+      }
+    });
+  }
 
-    var NativeRTC = natives.RTC;
+  function buildRtc(NativeRTC) {
     var stateMap = new WeakMap();
     var HANDLERS = ['icecandidate', 'iceconnectionstatechange', 'signalingstatechange',
       'connectionstatechange', 'icegatheringstatechange', 'negotiationneeded', 'track', 'datachannel'];
@@ -764,6 +782,8 @@
       s.timers.forEach(clearTimeout);
       s.timers = [];
       s.closed = true;
+      s.channels.forEach(function (channel) { channel.readyState = 'closed'; });
+      s.channels = [];
       s.signalingState = 'closed';
       s.iceConnectionState = 'closed';
       s.connectionState = 'closed';
@@ -825,12 +845,8 @@
         send: function () { throw new Error('not connected'); },
         close: function () { this.readyState = 'closed'; }
       };
+      // 没有建立传输连接，本地创建也不是远端发来的 datachannel 事件。
       s.channels.push(channel);
-      schedule(this, function () {
-        channel.readyState = 'open';
-        fire(this, 'datachannel', { channel: channel });
-        if (typeof channel.onopen === 'function') channel.onopen({ type: 'open' });
-      }, 50);
       return channel;
     }, 1);
 
@@ -861,9 +877,7 @@
     Object.defineProperty(proto, 'constructor', { value: FakeRTCPeerConnection, writable: true, configurable: true });
     markNative(FakeRTCPeerConnection, NativeRTC, 'RTCPeerConnection');
     markNative(FakeRTCPeerConnection.generateCertificate, NativeRTC.generateCertificate, 'generateCertificate');
-    root.RTCPeerConnection = FakeRTCPeerConnection;
-    // 别名只在原生存在时替换：Chrome 本来就没有 mozRTCPeerConnection，不能凭空造出指纹
-    if (natives.webkitRTC) root.webkitRTCPeerConnection = FakeRTCPeerConnection;
+    return FakeRTCPeerConnection;
   }
 
   // ---------- Worker：把同一份自包含代码注入 classic worker ----------
@@ -880,7 +894,8 @@
       if (options && options.type === 'module') return new NativeWorker(url, options);
       if (!SELF_SRC) return new NativeWorker(url, options);   // 配置/源码尚未到达：先放原生，不做半成品
       try {
-        var abs = new URL(String(url), root.location.href).href;
+        var base = (root.document && root.document.baseURI) || root.location.href;
+        var abs = new URL(String(url), base).href;
         if (/^data:/i.test(abs)) return new NativeWorker(url, options);
         var blobUrl = URL.createObjectURL(new Blob([buildWorkerCode(abs)], { type: 'text/javascript' }));
         return new NativeWorker(blobUrl, options);

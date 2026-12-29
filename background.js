@@ -1,11 +1,11 @@
 /**
- * background.js — 配置注册 + DNR 请求头（v3.12）
+ * background.js — 配置注册 + DNR 请求头（v3.13）
  *
  * 设计要点：
- * - 页面脚本按文件顺序注册（domains.js → mode-*.js → spoof.js，MAIN world）；
+ * - 页面脚本按文件顺序注册（domains.js → mode-*.js → 可选 rtc-*.js → spoof.js，MAIN world）；
  *   配置由隔离世界的 boot.js 读 storage 后，经一次性令牌消息交给 spoof，页面无法伪造。
  * - 域名名单来自 domains.js（importScripts），同一份源码也会注入页面脚本，避免两套判定漂移。
- * - 设置变化只更新注册（后续导航生效）；popup 保存时会刷新当前标签。
+ * - 设置变化更新脚本和请求头规则；popup 等两者都完成后才刷新当前标签。
  */
 'use strict';
 
@@ -39,11 +39,12 @@ var BOOT_ID = 'spoof-boot';
 var ALL_RULE_IDS = [1, 2, 3, 4, 5, 6].concat(
   Array.from({ length: 31 }, function (_, i) { return 10 + i; })   // 10..40
 );
-var syncTimer = null;
+
 /** 读取存储配置并补齐默认值；页面侧还会再做一次归一化。 */
 async function loadConfig() {
   var stored = await chrome.storage.local.get(null);
-  return Object.assign({}, DEFAULTS, stored && typeof stored === 'object' ? stored : {});
+  if (!stored || typeof stored !== 'object') throw new Error('读取配置失败');
+  return Object.assign({}, DEFAULTS, stored);
 }
 
 function makeRule(id, priority, condition, value) {
@@ -85,8 +86,7 @@ function buildRules(mode, foreignHeader) {
   return rules;
 }
 
-async function syncHeaderRules() {
-  var cfg = await loadConfig();
+async function syncHeaderRules(cfg) {
   var mode = cfg.mode === 'global' ? 'global' : 'split';
   await chrome.declarativeNetRequest.updateDynamicRules({
     removeRuleIds: ALL_RULE_IDS,
@@ -96,7 +96,7 @@ async function syncHeaderRules() {
 
 /**
  * 注册页面脚本。两段：
- * - MAIN：domains.js → mode-*.js → spoof.js（文件顺序即执行顺序，共享 world，不产生全局）
+ * - MAIN：在 spoof.js 启动前同步指定范围及非默认 RTC 模式。
  * - ISOLATED：boot.js 读 storage 后经一次性令牌把配置交给 spoof
  * 只接受文件、不接受内联代码（registerContentScripts 的硬约束）。
  */
@@ -108,9 +108,13 @@ async function upsertScript(props) {
   }
 }
 
-async function applyMainScript() {
-  var cfg = await loadConfig();
+async function applyMainScript(cfg) {
   var modeFile = cfg.mode === 'global' ? 'mode-global.js' : 'mode-split.js';
+  var files = ['domains.js', modeFile];
+  if (cfg.webrtcMode === 'off' || cfg.webrtcMode === 'disable') {
+    files.push('rtc-' + cfg.webrtcMode + '.js');
+  }
+  files.push('spoof.js');
   var common = {
     matches: ['<all_urls>'],
     excludeMatches: CF_EXCLUDES,
@@ -121,7 +125,7 @@ async function applyMainScript() {
   };
   var mainProps = Object.assign({
     id: SCRIPT_ID,
-    js: ['domains.js', modeFile, 'spoof.js'],
+    js: files,
     world: 'MAIN'
   }, common);
   var bootProps = Object.assign({
@@ -133,44 +137,43 @@ async function applyMainScript() {
 }
 
 /**
- * 串行化同步：onInstalled/onStartup/storage 变化可能在同一 tick 触发多次，
- * 并发调用 updateDynamicRules 会互相覆盖并报 "id 不唯一"。
+ * 合并同一轮事件；同步中又有变更就串行重读，所有等待方只收到最终落地的快照。
+ * 同一份配置的 storage 通知和 popup 请求可能先后到达，避免重复注册。
  */
 var syncing = null;
 var syncQueued = false;
 
 async function runSync() {
-  try {
-    await applyMainScript();
-  } catch (e) {
-    console.error('[WebRTC Disabler] 注册页面脚本失败', e);
-  }
-  try {
-    await syncHeaderRules();
-  } catch (e) {
-    console.error('[WebRTC Disabler] 更新请求头规则失败', e);
-  }
-}
-
-function startSync() {
-  syncing = runSync().then(function () {
-    syncing = null;
-    if (syncQueued) {
-      syncQueued = false;
-      syncAll();
+  var applied = null;
+  do {
+    syncQueued = false;
+    try {
+      var cfg = await loadConfig();
+      if (applied && JSON.stringify(applied) === JSON.stringify(cfg)) continue;
+      await applyMainScript(cfg);
+      await syncHeaderRules(cfg);
+      applied = cfg;
+    } catch (e) {
+      applied = null;
+      console.error('[WebRTC Disabler] 同步失败', e);
     }
-  }).catch(function (e) {
-    syncing = null;
-    console.error('[WebRTC Disabler] 同步失败', e);
-  });
+  } while (syncQueued);
+  syncing = null;
+  return applied;
 }
 
 function syncAll() {
-  clearTimeout(syncTimer);
-  syncTimer = setTimeout(function () {
-    if (syncing) { syncQueued = true; return; }
-    startSync();
-  }, 0);
+  if (syncing) syncQueued = true;
+  else syncing = new Promise(function (resolve) { setTimeout(resolve, 0); }).then(runSync);
+  return syncing;
+}
+
+/** storage.set 只写弹窗提交的字段；忽略存储中其他字段，按值比较语言列表。 */
+function matchesConfig(applied, expected) {
+  if (!applied) return false;
+  return Object.keys(expected).every(function (k) {
+    return JSON.stringify(applied[k]) === JSON.stringify(expected[k]);
+  });
 }
 
 /** 与 spoof.js 同口径的国内/本地判定（仅用于决定是否建立配置通道）。 */
@@ -194,6 +197,16 @@ function isDomesticHost(host) {
 
 if (chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
+    if (msg && msg.type === 'wds-apply') {
+      if (!msg.cfg || typeof msg.cfg !== 'object' || Array.isArray(msg.cfg) || !Object.keys(msg.cfg).length) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      syncAll().then(function (applied) {
+        sendResponse({ ok: matchesConfig(applied, msg.cfg) });
+      });
+      return true;
+    }
     if (!msg || msg.type !== 'wds-gate') return false;
     loadConfig().then(function (cfg) {
       var mode = cfg.mode === 'global' ? 'global' : 'split';

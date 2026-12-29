@@ -1,5 +1,5 @@
 // ============================================================================
-// popup.js — 设置面板逻辑（v3.12）
+// popup.js — 设置面板逻辑（v3.13）
 //   修复点：预设外时区不再丢失；保存前校验时区/经纬度；未内置语言的国家不静默保存。
 // ============================================================================
 (function () {
@@ -108,9 +108,31 @@
     return { header: langVal + ',' + base + ';q=0.9,en;q=0.8', list: [langVal, base] };
   }
 
-  function load() {
-    chrome.storage.local.get(null, function (cfg) {
-      cfg = cfg || {};
+  var fields = ['mode', 'webrtcMode', 'tz', 'lang', 'geoLat', 'geoLng'];
+  var loaded = false;
+  var pendingMatch = null;
+
+  function lockForm(locked) {
+    fields.forEach(function (id) { $(id).disabled = locked; });
+    $('saveBtn').disabled = $('autoBtn').disabled = locked;
+  }
+
+  // lastError 仅在 Chrome 回调内有效；同步抛错也交给同一阶段处理。
+  function chromeCall(start) {
+    return new Promise(function (resolve, reject) {
+      start(function (value) {
+        if (chrome.runtime.lastError) reject(chrome.runtime.lastError);
+        else resolve(value);
+      });
+    });
+  }
+
+  async function load() {
+    lockForm(true);
+    setStatus('正在读取设置…');
+    try {
+      var cfg = await chromeCall(function (cb) { chrome.storage.local.get(null, cb); });
+      if (!cfg || typeof cfg !== 'object') throw new Error('invalid settings');
       $('webrtcMode').value = cfg.webrtcMode || DEFAULTS.webrtcMode;
       $('mode').value = cfg.mode || DEFAULTS.mode;
       var tz = cfg.tz || DEFAULTS.tz;
@@ -121,7 +143,15 @@
       $('lang').value = lang;
       $('geoLat').value = cfg.geoLat !== undefined ? cfg.geoLat : DEFAULTS.geoLat;
       $('geoLng').value = cfg.geoLng !== undefined ? cfg.geoLng : DEFAULTS.geoLng;
-    });
+      loaded = true;
+      $('saveBtn').textContent = '保存设置';
+      lockForm(false);
+      setStatus('');
+    } catch (e) {
+      setStatus('读取设置失败，请重试', true);
+      $('saveBtn').textContent = '重新读取设置';
+      $('saveBtn').disabled = false;
+    }
   }
 
   function setStatus(msg, isErr) {
@@ -130,50 +160,80 @@
     el.className = 'status' + (isErr ? ' err' : '');
   }
 
-  /** 保存后立即刷新当前标签（仅 http/https），500ms 后关闭弹窗。 */
-  function reloadActiveTab() {
-    chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
-      var tab = tabs && tabs[0];
-      if (tab && tab.url && /^https?:/.test(tab.url)) {
-        chrome.tabs.reload(tab.id);
-      }
+  async function reloadActiveTab() {
+    var tabs = await chromeCall(function (cb) {
+      chrome.tabs.query({ active: true, currentWindow: true }, cb);
     });
+    var tab = tabs && tabs[0];
+    if (!tab || !Number.isInteger(tab.id) || tab.id < 0) throw new Error('no active tab');
+    if (!/^https?:/.test(tab.url)) return false;
+    await chromeCall(function (cb) { chrome.tabs.reload(tab.id, cb); });
+    return true;
   }
 
-  function persist(cfg, msg) {
-    chrome.storage.local.set(cfg, function () {
-      setStatus(msg || '已保存，页面已刷新');
-      reloadActiveTab();
+  async function persist(cfg, msg) {
+    lockForm(true);
+    setStatus('正在保存…');
+    var failure = '设置未保存，请重试';
+    try {
+      await chromeCall(function (cb) { chrome.storage.local.set(cfg, cb); });
+      failure = '设置已保存但未应用，请重试';
+      setStatus('已保存，正在应用…');
+      var result = await chromeCall(function (cb) {
+        chrome.runtime.sendMessage({ type: 'wds-apply', cfg: cfg }, cb);
+      });
+      if (!result || result.ok !== true) throw new Error('apply failed');
+      failure = '设置已应用但页面未刷新，请重试';
+      var refreshed = await reloadActiveTab();
+      setStatus((msg || '已保存并应用') + (refreshed ? '，页面已刷新' : '，当前页无需刷新'));
       setTimeout(function () {
         try { window.close(); } catch (e) {}
       }, 500);
-    });
+    } catch (e) {
+      lockForm(false);
+      setStatus(failure, true);
+    }
   }
 
-  /** 校验并保存；返回是否成功落盘。空时区/非法经纬度一律拒绝，避免静默写入坏配置。 */
+  function validTimeZone(tz) {
+    if (typeof tz !== 'string' || !tz) return false;
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: tz });
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function coordinate(value, limit) {
+    if (typeof value === 'string' && value.trim()) value = Number(value);
+    return Number.isFinite(value) && Math.abs(value) <= limit ? value : null;
+  }
+
   function save(msg) {
+    if ($('saveBtn').disabled) return;
+    if (!loaded) return load();
+    cancelMatch();
     var langVal = $('lang').value;
     if (!langVal) {
       setStatus('请选择语言', true);
       return false;
     }
     var tz = $('tz').value;
-    if (!tz) {
-      setStatus('请选择时区', true);
+    if (!validTimeZone(tz)) {
+      setStatus('请选择有效时区', true);
       return false;
     }
-    var lat = parseFloat($('geoLat').value);
-    var lng = parseFloat($('geoLng').value);
-    if (!isFinite(lat) || lat < -90 || lat > 90) {
+    var lat = coordinate($('geoLat').value, 90);
+    var lng = coordinate($('geoLng').value, 180);
+    if (lat === null) {
       setStatus('纬度需在 -90 ~ 90 之间', true);
       return false;
     }
-    if (!isFinite(lng) || lng < -180 || lng > 180) {
+    if (lng === null) {
       setStatus('经度需在 -180 ~ 180 之间', true);
       return false;
     }
     var meta = langMeta(langVal);
-    persist({
+    return persist({
       mode: $('mode').value,
       webrtcMode: $('webrtcMode').value,
       tz: tz,
@@ -182,70 +242,86 @@
       langHeader: meta.header,
       geoLat: lat,
       geoLng: lng
-    }, msg || '已保存，页面已刷新');
-    return true;
+    }, msg);
   }
 
-  /** 按出口 IP 自动匹配（走当前代理）；语言未内置时只填字段、不落盘。 */
+  function geoResult(ip, cc, tz, lat, lng, city) {
+    lat = coordinate(lat, 90);
+    lng = coordinate(lng, 180);
+    if (!validTimeZone(tz) || lat === null || lng === null) return null;
+    return { ip: ip, cc: cc, tz: tz, lat: lat, lng: lng, city: city };
+  }
+
+  // 每个来源单独校验，不用表单旧值补全残缺结果。
+  async function lookup(backup) {
+    var url = backup
+      ? 'http://ip-api.com/json/?fields=status,countryCode,timezone,lat,lon,query,city'
+      : 'https://ipwho.is/';
+    try {
+      var response = await fetch(url, { cache: 'no-store' });
+      if (!response.ok) return null;
+      var data = await response.json();
+      if (!data) return null;
+      if (backup) {
+        if (data.status !== 'success') return null;
+        return geoResult(data.query, data.countryCode, data.timezone, data.lat, data.lon, data.city);
+      }
+      if (data.success === false) return null;
+      return geoResult(data.ip, data.country_code, data.timezone && data.timezone.id,
+        data.latitude, data.longitude, data.city);
+    } catch (e) { return null; }
+  }
+
+  function cancelMatch() {
+    if (!pendingMatch) return;
+    pendingMatch = null;
+    $('autoBtn').disabled = false;
+    setStatus('已取消自动匹配');
+  }
+
   async function autoMatch() {
     var btn = $('autoBtn');
+    if (btn.disabled) return;
     btn.disabled = true;
+    var request = pendingMatch = {};
     setStatus('正在识别出口 IP…');
-    try {
-      var data = null, err1 = null;
-      try {
-        var r1 = await fetch('https://ipwho.is/', { cache: 'no-store' });
-        data = await r1.json();
-        if (!data || data.success === false) throw new Error('ipwho failed');
-        var tz1 = (data.timezone && data.timezone.id) ? data.timezone.id : null;
-        applyGeo(data.ip, data.country_code, tz1, data.latitude, data.longitude, data.city);
-        return;
-      } catch (e) { err1 = e; }
-      // 备用：ip-api（http）
-      try {
-        var r2 = await fetch('http://ip-api.com/json/?fields=status,countryCode,timezone,lat,lon,query,city', { cache: 'no-store' });
-        var d2 = await r2.json();
-        if (!d2 || d2.status !== 'success') throw new Error('ip-api failed');
-        applyGeo(d2.query, d2.countryCode, d2.timezone, d2.lat, d2.lon, d2.city);
-        return;
-      } catch (e) {
-        throw err1 || e;
-      }
-    } catch (e) {
-      setStatus('识别失败，请检查代理后重试', true);
-    } finally {
-      btn.disabled = false;
+    var geo = await lookup(false);
+    if (request !== pendingMatch) return;
+    if (!geo) geo = await lookup(true);
+    if (request !== pendingMatch) return;
+    pendingMatch = null;
+    btn.disabled = false;
+    if (!geo) {
+      setStatus('识别失败，请手动填写或重试', true);
+      return;
     }
-  }
+    $('ipVal').textContent = [geo.ip, geo.city, geo.cc].filter(Boolean).join(' · ');
+    ensureOption($('tz'), geo.tz);
+    $('tz').value = geo.tz;
+    $('geoLat').value = geo.lat;
+    $('geoLng').value = geo.lng;
 
-  function applyGeo(ip, cc, tz, lat, lng, city) {
-    $('ipVal').textContent = ip + (city ? ' · ' + city : '') + (cc ? ' · ' + cc : '');
-    if (tz) {
-      ensureOption($('tz'), tz);
-      $('tz').value = tz;
-    }
-    if (lat !== undefined && lat !== null) $('geoLat').value = lat;
-    if (lng !== undefined && lng !== null) $('geoLng').value = lng;
-
-    var lang = cc ? COUNTRY_LANG[cc] : null;
-    if (!lang) {
-      // 语言不确定时不能静默保存：否则会出现"荷兰时区 + 美国语言"这类自相矛盾配置
-      setStatus('已匹配时区/坐标，但该国家语言未内置，请手动选择语言后保存', true);
-      return false;
-    }
-    ensureOption($('lang'), lang);
+    var lang = Object.hasOwn(COUNTRY_LANG, geo.cc) ? COUNTRY_LANG[geo.cc] : '';
     $('lang').value = lang;
-    return save('已按出口 IP ' + ip + ' 匹配，页面已刷新');
+    if (!lang) {
+      setStatus('已匹配时区/坐标，但该国家语言未内置，请手动选择语言后保存', true);
+      return;
+    }
+    return save('已按出口 IP 匹配并应用');
   }
 
   // 事件绑定
   document.addEventListener('DOMContentLoaded', function () {
     fillSelects();
-    load();
-    $('saveBtn').addEventListener('click', function () { save(); });
+    fields.forEach(function (id) {
+      $(id).addEventListener('input', cancelMatch);
+      $(id).addEventListener('change', cancelMatch);
+    });
+    $('saveBtn').addEventListener('click', function () { return save(); });
     $('autoBtn').addEventListener('click', autoMatch);
     $('testBtn').addEventListener('click', function () {
       chrome.tabs.create({ url: 'https://ipip.la/disguise.html' });
     });
+    return load();
   });
 })();

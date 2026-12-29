@@ -106,7 +106,8 @@ test('C3 about:blank/srcdoc 继承发起方：国外父页 → 伪装', () => {
     ancestorOrigins: ['https://example.com']
   }));
   eq(sb.navigator.language, 'en-US');
-  eq(evaluate(sb, 'new Date().getTimezoneOffset()'), 480);
+  const now = evaluate(sb, 'new Date()');
+  eq(now.getTimezoneOffset(), expected(now.getTime()).offset);
 });
 
 test('C4 about:blank 继承发起方：国内父页 → 原生', () => {
@@ -120,7 +121,8 @@ test('C4 about:blank 继承发起方：国内父页 → 原生', () => {
 test('C5 global 模式连国内页也伪装', () => {
   const sb = runSpoof(createPage({ hostname: 'www.baidu.com', cfg: cfg({ mode: 'global' }) }));
   eq(sb.navigator.language, 'en-US');
-  eq(evaluate(sb, 'new Date().getTimezoneOffset()'), 480);
+  const now = evaluate(sb, 'new Date()');
+  eq(now.getTimezoneOffset(), expected(now.getTime()).offset);
 });
 
 // ---------- D. 时区一致性 ----------
@@ -161,19 +163,21 @@ test('D2 toString/toTimeString/toDateString 与 get* 一致，时区名为长名
   const realLocale = evaluate(sb, 'Intl.DateTimeFormat().resolvedOptions().locale');
   runSpoof(sb);
   const D = evaluate(sb, 'Date');
-  const ts = STAMPS[0];
-  const e = expected(ts);
-  const d = new D(ts);
-  const longName = new Intl.DateTimeFormat(realLocale, { timeZone: LA, timeZoneName: 'long' })
-    .formatToParts(new Date(ts)).find(p => p.type === 'timeZoneName').value;
-  const str = d.toString();
-  assert(/^\w{3} \w{3} \d{2} \d{4} \d{2}:\d{2}:\d{2} GMT[+-]\d{4} \(.+\)$/.test(str), 'toString 格式: ' + str);
-  assert(str.includes(longName), `toString 含长时区名 ${longName}: ${str}`);
-  assert(str.startsWith(`${e.weekday} `), '星期一致: ' + str);
-  assert(str.includes(` ${String(e.hour).padStart(2, '0')}:${e.minute}:${e.second} `), '时分秒一致: ' + str);
-  const ts2 = d.toTimeString();
-  assert(ts2.includes(longName) && ts2.startsWith(`${String(e.hour).padStart(2, '0')}:`), 'toTimeString: ' + ts2);
-  eq(d.toDateString().split(' ')[0], e.weekday, 'toDateString');
+  const names = new Intl.DateTimeFormat(realLocale, { timeZone: LA, timeZoneName: 'long' });
+  STAMPS.forEach(ts => {
+    const e = expected(ts);
+    const d = new D(ts);
+    const longName = names.formatToParts(ts).find(p => p.type === 'timeZoneName').value;
+    const suffix = e.timeZoneName.replace(':', '') + ' (' + longName + ')';
+    const str = d.toString();
+    assert(/^\w{3} \w{3} \d{2} \d{4} \d{2}:\d{2}:\d{2} GMT[+-]\d{4} \(.+\)$/.test(str), 'toString 格式: ' + str);
+    assert(str.endsWith(suffix), `toString 含长时区名 ${longName}: ${str}`);
+    assert(str.startsWith(`${e.weekday} `), '星期一致: ' + str);
+    assert(str.includes(` ${String(e.hour).padStart(2, '0')}:${e.minute}:${e.second} `), '时分秒一致: ' + str);
+    const ts2 = d.toTimeString();
+    assert(ts2.endsWith(suffix) && ts2.startsWith(`${String(e.hour).padStart(2, '0')}:`), 'toTimeString: ' + ts2);
+    eq(d.toDateString().split(' ')[0], e.weekday, 'toDateString');
+  });
 });
 
 test('D3 toLocaleString/toLocaleTimeString 使用伪装时区', () => {
@@ -355,13 +359,15 @@ test('F5 addTrack/getSenders 一致，getStats 返回 Promise', async () => {
 });
 
 test('F6 disable/off 与 mDNS SDP', async () => {
-  const off = foreign({ rtc: true, cfg: cfg({ webrtcMode: 'off' }) });
+  const off = createPage({ rtc: true, cfg: cfg({ webrtcMode: 'off' }) });
   const nativeBefore = off.RTCPeerConnection;
-  eq(typeof nativeBefore, 'function', 'off 保留原生');
+  eq(typeof nativeBefore, 'function', '注入前存在原生构造器');
+  runSpoof(off);
+  eq(off.RTCPeerConnection, nativeBefore, 'off 保留原生构造器引用');
   const dis = foreign({ rtc: true, cfg: cfg({ webrtcMode: 'disable' }) });
   eq(typeof dis.RTCPeerConnection, 'undefined', 'disable 删除构造器');
   const sb = foreign({ rtc: true });
-  const pc = new sb.RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  const pc = new sb.RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:3478' }] });
   const offer = await pc.createOffer();
   assert(!/stun:/.test(offer.sdp), 'SDP 不含 STUN');
   assert(/\.local/.test(offer.sdp), 'SDP 含 mDNS');

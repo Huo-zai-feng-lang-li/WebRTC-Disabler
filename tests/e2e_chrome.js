@@ -15,8 +15,8 @@ const path = require('path');
 
 const CHROME = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const EXT = path.resolve(__dirname, '..');
-const PORT = 8765;
-const DEBUG_PORT = 9333;
+const PORT = Number(process.env.WDS_E2E_HTTP_PORT || 8765);
+const DEBUG_PORT = Number(process.env.WDS_E2E_DEBUG_PORT || 9333);
 
 let pass = 0, fail = 0;
 function check(name, actual, expected) {
@@ -122,12 +122,26 @@ async function goto(cdp, sessionId, url) {
 const PAGE = (host) => `http://${host}:${PORT}/page`;
 const ECHO = (host) => `http://${host}:${PORT}/echo`;
 
-function assertForeignSurface(s) {
+// 全部上下文比较同一时刻，避免测试跨过夏令时切换点。
+const SAMPLE_TIME = Date.now();
+const OFFSET = `new Date(${SAMPLE_TIME}).getTimezoneOffset()`;
+const LOCAL_PROBE = `({ lang: navigator.language, off: ${OFFSET}, intlTz: Intl.DateTimeFormat().resolvedOptions().timeZone })`;
+
+// 在未注入页面脚本的扩展 SW 中计算，长时区名沿用 Chrome 自身的语言。
+function laBaseline(ts) {
+  const name = (timeZoneName, locale) => new Intl.DateTimeFormat(locale, { timeZone: 'America/Los_Angeles', timeZoneName })
+    .formatToParts(ts).find(p => p.type === 'timeZoneName').value;
+  const gmt = name('longOffset', 'en-US');
+  const [, hours, minutes] = /^GMT-(\d{2}):(\d{2})$/.exec(gmt);
+  return { off: Number(hours) * 60 + Number(minutes), suffix: gmt.replace(':', '') + ' (' + name('long') + ')' };
+}
+
+function assertForeignSurface(s, la) {
   check('国外页 navigator.language=en-US', s.lang, 'en-US');
   check('国外页 languages 一致', Array.isArray(s.langs) && s.langs[0], 'en-US');
-  check('国外页时区偏移=480（洛杉矶）', s.off, 480);
+  check('国外页时区偏移=洛杉矶当前偏移', s.off, la.off);
   check('国外页夏令时切换（1月480/7月420）', JSON.stringify(s.dst), JSON.stringify([480, 420]));
-  check('国外页 Date.toString 含长时区名', /Pacific|GMT-0800/.test(s.dateStr), true);
+  check('国外页 Date.toString 含正确偏移和长时区名', s.dateStr.endsWith(la.suffix), true);
   check('国外页 Intl 时区=America/Los_Angeles', s.intlTz, 'America/Los_Angeles');
   check('国外页无旧全局 __spoofNatives', s.globals.indexOf('__spoofNatives'), -1);
   check('国外页无旧全局 __applySpoofConfig', s.globals.indexOf('__applySpoofConfig'), -1);
@@ -136,23 +150,23 @@ function assertForeignSurface(s) {
   check('国外页 createOffer 返回 RTCSessionDescription', s.rtc.offerCtor, 'RTCSessionDescription');
   check('国外页 SDP 不含 STUN 地址', /stun:|turn:/.test(s.rtc.sdp), false);
   check('国外页 SDP 只含 mDNS 候选', /\.local/.test(s.rtc.sdp), true);
-  check('国外页 about:blank 帧继承伪装', s.aboutOff, 480);
+  check('国外页 about:blank 帧继承伪装', s.aboutOff, la.off);
   check('国外页 about:blank 帧语言一致', s.aboutLang, 'en-US');
-  check('国外页 srcdoc 帧继承伪装', s.srcdocOff, 480);
-  check('国外页 Worker 内时区一致', s.workerOff, 480);
+  check('国外页 srcdoc 帧继承伪装', s.srcdocOff, la.off);
+  check('国外页 Worker 内时区一致', s.workerOff, la.off);
   check('国外页 Worker 内语言一致', s.workerLang, 'en-US');
   check('国外页定位返回伪装坐标', Math.abs(s.geo.lat - 34.0522) < 1e-6 && Math.abs(s.geo.lng + 118.2437) < 1e-6, true);
 }
 
-function assertDomesticSurface(s, offWant) {
-  check('国内页语言=zh-CN', s.lang, 'zh-CN');
-  check('国内页时区=系统真实偏移', s.off, offWant);
-  check('国内页无国外时区痕迹', /Pacific|Los_Angeles/.test(String(s.dateStr) + String(s.intlTz)), false);
+function assertDomesticSurface(s, native) {
+  check('国内页语言=系统真实语言', s.lang, native.lang);
+  check('国内页时区=系统真实偏移', s.off, native.off);
+  check('国内页 Intl 时区=系统真实时区', s.intlTz, native.intlTz);
 }
 
 const PROBE = `(async () => {
   const globals = Object.getOwnPropertyNames(window);
-  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  const pc = new RTCPeerConnection({ iceServers: [] });
   const rtc = {
     own: Object.getOwnPropertyNames(pc).length,
     ctorLen: RTCPeerConnection.length,
@@ -166,11 +180,12 @@ const PROBE = `(async () => {
     rtc.sdp = String((pc.localDescription && pc.localDescription.sdp) || offer.sdp || '');
     rtc.localCtor = pc.localDescription ? pc.localDescription.constructor.name : '';
   } catch (e) { rtc.err = e.message; }
+  finally { pc.close(); }
 
   const frameProbe = (f) => {
     try {
       const w = f.contentWindow;
-      return { off: w.eval('new Date().getTimezoneOffset()'), lang: w.navigator.language };
+      return { off: w.eval('${OFFSET}'), lang: w.navigator.language };
     } catch (e) { return { off: -999, lang: 'ERR:' + e.message }; }
   };
   const f1 = document.createElement('iframe');
@@ -184,7 +199,7 @@ const PROBE = `(async () => {
 
   const worker = await new Promise((resolve) => {
     try {
-      const src = 'postMessage({ off: new Date().getTimezoneOffset(), lang: navigator.language });';
+      const src = 'postMessage({ off: ${OFFSET}, lang: navigator.language });';
       const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
       const timer = setTimeout(() => resolve({ off: -999, lang: 'TIMEOUT' }), 3000);
       w.onmessage = (e) => { clearTimeout(timer); resolve(e.data); w.terminate(); };
@@ -205,12 +220,10 @@ const PROBE = `(async () => {
   });
 
   return {
-    lang: navigator.language,
+    ...${LOCAL_PROBE},
     langs: navigator.languages,
-    off: new Date().getTimezoneOffset(),
     dst: [new Date(2026, 0, 1).getTimezoneOffset(), new Date(2026, 6, 1).getTimezoneOffset()],
-    dateStr: new Date().toString(),
-    intlTz: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+    dateStr: new Date(${SAMPLE_TIME}).toString(),
     globals,
     rtc,
     aboutOff: about.off, aboutLang: about.lang,
@@ -271,7 +284,7 @@ async function setStorage(cdp, swSession, obj) {
     if (!ours) throw new Error('扩展未加载：找不到 WebRTC Disabler 的 background SW');
     check('扩展已加载（background SW 存在）', true, true);
     const extVersion = await evalIn(cdp, ours.sessionId, 'chrome.runtime.getManifest().version');
-    check('扩展版本=3.12', extVersion, '3.12');
+    check('扩展版本=3.13', extVersion, '3.13');
     swSession = ours.sessionId;
     let ruleCount = 0;
     for (let i = 0; i < 20; i++) {
@@ -281,25 +294,26 @@ async function setStorage(cdp, swSession, obj) {
     }
     check('DNR 动态规则已注册', ruleCount, (v) => v > 20);
 
-    const sysOff = await evalIn(cdp, swSession, 'new Date().getTimezoneOffset()');
+    const native = await evalIn(cdp, swSession, LOCAL_PROBE);
+    const la = await evalIn(cdp, swSession, `(${laBaseline})(${SAMPLE_TIME})`);
     const page = await newPage(cdp);
 
     // ---------- 国外页（split 默认） ----------
     await goto(cdp, page.sessionId, PAGE('foreign.test'));
     const foreign = await evalIn(cdp, page.sessionId, PROBE);
-    assertForeignSurface(foreign);
+    assertForeignSurface(foreign, la);
     check('国外页请求头=en-US', await getEcho(cdp, page.sessionId, 'foreign.test'), 'en-US,en;q=0.9');
 
     // ---------- 国内 .cn ----------
     await goto(cdp, page.sessionId, PAGE('www.example.cn'));
-    const cn = await evalIn(cdp, page.sessionId, PROBE);
-    assertDomesticSurface(cn, sysOff);
+    const cn = await evalIn(cdp, page.sessionId, LOCAL_PROBE);
+    assertDomesticSurface(cn, native);
     check('国内 .cn 请求头=zh-CN', await getEcho(cdp, page.sessionId, 'www.example.cn'), 'zh-CN,zh;q=0.9');
 
     // ---------- 本地 IP ----------
     await goto(cdp, page.sessionId, PAGE('127.0.0.1'));
-    const local = await evalIn(cdp, page.sessionId, PROBE);
-    assertDomesticSurface(local, sysOff);
+    const local = await evalIn(cdp, page.sessionId, LOCAL_PROBE);
+    assertDomesticSurface(local, native);
     check('本地 IP 请求头=zh-CN', await getEcho(cdp, page.sessionId, '127.0.0.1'), 'zh-CN,zh;q=0.9');
 
     // ---------- 国际品牌站（同时在 CN 与 FOREIGN 名单）：必须整体伪装，不能只改请求头 ----------
@@ -307,7 +321,7 @@ async function setStorage(cdp, swSession, obj) {
     for (const host of ['www.tiktok.com', 'www.xiaomi.com']) {
       await goto(cdp, page.sessionId, PAGE(host));
       const brand = await evalIn(cdp, page.sessionId, PROBE);
-      assertForeignSurface(brand);
+      assertForeignSurface(brand, la);
       check(`品牌站 ${host} 请求头=en-US`, await getEcho(cdp, page.sessionId, host), 'en-US,en;q=0.9');
     }
 
@@ -331,9 +345,9 @@ async function setStorage(cdp, swSession, obj) {
     // ---------- 还原 split ----------
     await setStorage(cdp, swSession, { mode: 'split', tz: 'America/Los_Angeles', lang: 'en-US', langList: ['en-US', 'en'], langHeader: 'en-US,en;q=0.9' });
     await goto(cdp, page.sessionId, PAGE('foreign.test'));
-    check('还原后国外页时区=洛杉矶', await evalIn(cdp, page.sessionId, 'new Date().getTimezoneOffset()'), 480);
+    check('还原后国外页时区=洛杉矶', await evalIn(cdp, page.sessionId, OFFSET), la.off);
     await goto(cdp, page.sessionId, PAGE('www.example.cn'));
-    check('还原后国内页时区=系统真实', await evalIn(cdp, page.sessionId, 'new Date().getTimezoneOffset()'), sysOff);
+    check('还原后国内页时区=系统真实', await evalIn(cdp, page.sessionId, OFFSET), native.off);
   } catch (e) {
     fail++;
     console.log('  FAIL E2E 异常: ' + e.message);
