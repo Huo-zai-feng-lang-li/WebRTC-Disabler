@@ -1,4 +1,4 @@
-WebRTC Disabler v3.13  浏览器隐私防护扩展
+WebRTC Disabler v3.14  浏览器隐私防护扩展
 =========================================
 
 【功能】
@@ -18,7 +18,8 @@ WebRTC Disabler v3.13  浏览器隐私防护扩展
    - 全局伪装：所有网站统一使用下面的时区/语言/定位（不分国内外）
 3. 时区伪装（自动夏令时）、语言伪装（navigator.language / 各 Intl 接口 /
    Accept-Language 请求头，分流模式下国内站自动发中文头）、地理定位伪装
-4. 弹窗“按 IP 自动匹配”：验证时区、经纬度后再应用；未内置语言时需手动选择并保存。
+4. 弹窗“按代理出口匹配”：按代理出口识别并填写国外站伪装值；标签与提示随应用范围切换，
+   `?` 图标提供悬停说明。未内置语言时需手动选择并保存。
    匹配期间手动编辑或保存，以手动操作为准。
 5. 保存后等后台确认脚本与请求头规则均已应用，再刷新当前网页并关闭弹窗。
    浏览器内置页不刷新；出错会保留弹窗并提示是读取、写入、应用还是刷新失败。
@@ -30,12 +31,12 @@ WebRTC Disabler v3.13  浏览器隐私防护扩展
 1. 打开 chrome://extensions/（豆包浏览器同样地址）
 2. 右上角打开“开发者模式”
 3. 点“加载未打包的扩展程序”，选择本文件夹（WebRTC-Disabler）
-4. 看到 WebRTC Disabler 3.13 且无红色“错误”即成功（需 Chrome/Chromium 119+）
+4. 看到 WebRTC Disabler 3.14 且无红色“错误”即成功（需 Chrome/Chromium 119+）
 5. 点工具栏扩展图标打开设置面板
 
 【日常使用（分流代理用户）】
 - 应用范围保持“智能分流”即可，国内站自动真实、国外站自动伪装
-- 开着代理时点一次“按 IP 自动匹配”，把“国外站伪装值”设成代理出口
+- 开着代理时点一次“按代理出口匹配”，把“国外站伪装值”设成代理出口
   （如美国洛杉矶 / en-US）；之后开关代理一般不用再动
 - 国内站永远读取你电脑真实环境，不会被改成美国，可放心访问百度/淘宝等
 - 若你不用分流、希望所有网站都伪装成同一个身份，把应用范围改“全局伪装”
@@ -53,7 +54,7 @@ WebRTC Disabler v3.13  浏览器隐私防护扩展
   提前创建的 Worker 和模块 Worker 走原生实现。
 
 【文件清单】
-  manifest.json   扩展清单 v3.13（无静态 content_scripts，由后台动态注册；声明 WAR）
+  manifest.json   扩展清单 v3.14（无静态 content_scripts，由后台动态注册；声明 WAR）
   domains.js      国内/国际品牌域名名单（唯一来源，同时供页面判定与后台）
   mode-split.js / mode-global.js  注册时选定分流模式
   rtc-off.js / rtc-disable.js     关闭或彻底禁用时注册；默认伪装模式不需要额外文件
@@ -70,7 +71,7 @@ WebRTC Disabler v3.13  浏览器隐私防护扩展
   node tests/compatibility.test.js      # 19/19，日期、排序、定位、Worker
   node tests/rtc_bridge.test.js         # 39/39，注册、异步配置、WebRTC、IPv6、读取失败
   node tests/background.test.js         # 13/13，同步、失败与并发
-  node tests/popup.test.js              # 17/17，保存、刷新、自动匹配
+  node tests/popup.test.js              # 18/18，保存、刷新、自动匹配、范围提示
   node tests/e2e_chrome.js              # 80/80，需本机 Chrome；独立临时 profile
   默认 E2E 端口为 8765/9333；被占用或受限时可用 WDS_E2E_HTTP_PORT / WDS_E2E_DEBUG_PORT 覆盖。
 

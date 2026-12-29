@@ -15,20 +15,20 @@
 
   <div class="ipbar">
     <div class="ipinfo">
-      <div class="iplabel">当前出口 IP</div>
+      <div class="iplabel">当前代理出口 IP <span class="help" title="这里识别的是代理/网络的出口 IP，不是当前网页的国家。识别结果用于填写国外站伪装值。">?</span></div>
       <div class="ipval" id="ipVal">点击右侧按钮识别</div>
     </div>
-    <button id="autoBtn" class="btn btn-auto">按 IP 自动匹配</button>
+    <button id="autoBtn" class="btn btn-auto">按代理出口匹配</button>
   </div>
 
   <div class="field">
-    <label for="webrtcMode">WebRTC 模式（按应用范围生效）</label>
+    <label for="webrtcMode" id="rtcLabel">WebRTC 模式（仅国外站生效）</label>
     <select id="webrtcMode">
       <option value="spoof">伪装（推荐：显示正常，不泄露IP）</option>
       <option value="disable">彻底禁用（最严格，部分风控可见异常）</option>
       <option value="off">关闭（国外站也用原生，会泄露IP，不推荐）</option>
     </select>
-    <div style="font-size:11px;color:#7a8aa5;line-height:1.5;margin-top:4px;">
+    <div class="hint" id="rtcHint">
       智能分流下，国内网站和本地内网始终使用真实 WebRTC，视频/语音通话正常。
     </div>
   </div>
@@ -39,15 +39,16 @@
       <option value="split">智能分流（国内站真实，国外站伪装，推荐）</option>
       <option value="global">全局伪装（所有网站都用下面的配置）</option>
     </select>
+    <div class="scope-hint" id="scopeHint"></div>
   </div>
 
   <div class="field">
-    <label for="tz">时区（按应用范围生效）</label>
+    <label for="tz" id="tzLabel">时区（国外站伪装值）</label>
     <select id="tz"></select>
   </div>
 
   <div class="field">
-    <label for="lang">语言</label>
+    <label for="lang" id="langLabel">语言（国外站伪装值）</label>
     <select id="lang"></select>
   </div>
 

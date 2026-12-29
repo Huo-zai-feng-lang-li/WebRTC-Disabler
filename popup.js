@@ -1,5 +1,5 @@
 // ============================================================================
-// popup.js — 设置面板逻辑（v3.13）
+// popup.js — 设置面板逻辑（v3.14）
 //   修复点：预设外时区不再丢失；保存前校验时区/经纬度；未内置语言的国家不静默保存。
 // ============================================================================
 (function () {
@@ -135,6 +135,7 @@
       if (!cfg || typeof cfg !== 'object') throw new Error('invalid settings');
       $('webrtcMode').value = cfg.webrtcMode || DEFAULTS.webrtcMode;
       $('mode').value = cfg.mode || DEFAULTS.mode;
+      updateScopeUI();
       var tz = cfg.tz || DEFAULTS.tz;
       ensureOption($('tz'), tz);
       $('tz').value = tz;
@@ -206,6 +207,19 @@
   function coordinate(value, limit) {
     if (typeof value === 'string' && value.trim()) value = Number(value);
     return Number.isFinite(value) && Math.abs(value) <= limit ? value : null;
+  }
+
+  function updateScopeUI() {
+    var isGlobal = $('mode').value === 'global';
+    $('rtcLabel').textContent = isGlobal ? 'WebRTC 模式（所有网站生效）' : 'WebRTC 模式（仅国外站生效）';
+    $('tzLabel').textContent = isGlobal ? '时区（所有网站伪装值）' : '时区（国外站伪装值）';
+    $('langLabel').textContent = isGlobal ? '语言（所有网站伪装值）' : '语言（国外站伪装值）';
+    $('scopeHint').textContent = isGlobal
+      ? '当前为全局伪装：百度等国内网站也会使用下面的配置。'
+      : '当前为智能分流：百度等国内网站保持真实环境，下面的配置只用于国外网站。';
+    $('rtcHint').textContent = isGlobal
+      ? '全局伪装下，所有网站（含国内网站）都使用上方所选 WebRTC 模式。'
+      : '智能分流下，国内网站和本地内网始终使用真实 WebRTC，视频/语音通话正常。';
   }
 
   function save(msg) {
@@ -307,16 +321,18 @@
       setStatus('已匹配时区/坐标，但该国家语言未内置，请手动选择语言后保存', true);
       return;
     }
-    return save('已按出口 IP 匹配并应用');
+    return save('已按代理出口匹配并应用（' + ($('mode').value === 'global' ? '所有网站配置' : '国外站配置') + '）');
   }
 
   // 事件绑定
   document.addEventListener('DOMContentLoaded', function () {
     fillSelects();
+    updateScopeUI();
     fields.forEach(function (id) {
       $(id).addEventListener('input', cancelMatch);
       $(id).addEventListener('change', cancelMatch);
     });
+    $('mode').addEventListener('change', updateScopeUI);
     $('saveBtn').addEventListener('click', function () { return save(); });
     $('autoBtn').addEventListener('click', autoMatch);
     $('testBtn').addEventListener('click', function () {

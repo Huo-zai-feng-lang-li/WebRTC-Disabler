@@ -32,7 +32,8 @@ function makeSelect(id) {
 
 function makeEnv(stored = {}, ipResponse = null) {
   const ids = ['mode', 'webrtcMode', 'tz', 'geoLat', 'geoLng', 'lang', 'ipVal', 'ipFlag', 'tzAuto',
-    'cityVal', 'latVal', 'lngVal', 'langAuto', 'status', 'saveBtn', 'autoBtn', 'testBtn'];
+    'cityVal', 'latVal', 'lngVal', 'langAuto', 'status', 'saveBtn', 'autoBtn', 'testBtn',
+    'rtcLabel', 'tzLabel', 'langLabel', 'scopeHint', 'rtcHint'];
   const els = {};
   ids.forEach(id => {
     els[id] = (id === 'tz' || id === 'lang') ? makeSelect(id) : {
@@ -408,6 +409,19 @@ test('P17 备用来源晚到也不会覆盖尚未保存的手动输入', async (
   eq(env.els.tz.value, NL.tz);
   eq(env.saved.length, 0);
   eq(env.state.reloaded, 0);
+});
+
+test('P18 标签与说明随应用范围切换，明确区分国外站配置与所有网站配置', async () => {
+  const env = makeEnv();
+  await env.state.ready();
+  eq(env.els.tzLabel.textContent, '时区（国外站伪装值）');
+  assert(env.els.scopeHint.textContent.includes('只用于国外网站'));
+  eq(env.els.langLabel.textContent, '语言（国外站伪装值）');
+  env.els.mode.value = 'global';
+  env.els.mode.listeners.change.forEach(fn => fn());
+  eq(env.els.tzLabel.textContent, '时区（所有网站伪装值）');
+  assert(env.els.scopeHint.textContent.includes('国内网站也会使用'));
+  eq(env.els.langLabel.textContent, '语言（所有网站伪装值）');
 });
 
 run();

@@ -1,5 +1,5 @@
 /**
- * background.js — 配置注册 + DNR 请求头（v3.13）
+ * background.js — 配置注册 + DNR 请求头（v3.14）
  *
  * 设计要点：
  * - 页面脚本按文件顺序注册（domains.js → mode-*.js → 可选 rtc-*.js → spoof.js，MAIN world）；

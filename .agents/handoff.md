@@ -1,9 +1,13 @@
 # 最新接续状态 (2026-12-29 · v3.13)
 
 ## 核心进展
-- **WebRTC Disabler v3.13 已提交（见当前 Git HEAD），尚未推送**，目录 `D:\Desktop\Super-File\浏览器扩展\WebRTC-Disabler\`。
+- **WebRTC Disabler v3.14 已提交并推送**，目录 `D:\Desktop\Super-File\浏览器扩展\WebRTC-Disabler\`。
 已修复功能审计的 13 项问题，并追加修复配置读取失败时 WebRTC 模式误回退的问题。
 - 最终验证：Node 离线回归 119/119；独立 Chrome 159 扩展态 E2E 80/80；额外异常矩阵 168/168。
+
+## 当前未提交改动（v3.14 界面提示）
+- 弹窗将“按 IP 自动匹配”改为“按代理出口匹配”，新增 `?` 悬停提示；时区/语言/WebRTC 标签和范围说明随智能分流/全局伪装动态切换。
+- manifest/README/CHANGELOG/E2E 版本同步为 3.14；离线测试 120/120，独立 Chrome E2E 80/80，弹窗截图检查排版正常。此改动已提交并推送。
 
 ## v3.13 修复（本次）
 - WebRTC 三档模式按注册文件和真实异步配置生效，原生构造器及已有别名恢复；新增 `rtc-off.js`、`rtc-disable.js`。
