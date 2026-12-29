@@ -1,5 +1,5 @@
 // ============================================================================
-// popup.js — 设置面板逻辑（v3.14）
+// popup.js — 设置面板逻辑（v3.15）
 //   修复点：预设外时区不再丢失；保存前校验时区/经纬度；未内置语言的国家不静默保存。
 // ============================================================================
 (function () {
@@ -7,27 +7,27 @@
 
   // 常用时区预设
   var TIMEZONES = [
-    ['America/Los_Angeles', '洛杉矶（美国西部 UTC-8/-7）'],
-    ['America/Denver', '丹佛（美国山地）'],
-    ['America/Chicago', '芝加哥（美国中部）'],
-    ['America/New_York', '纽约（美国东部 UTC-5/-4）'],
-    ['America/Toronto', '多伦多（加拿大东部）'],
-    ['America/Sao_Paulo', '圣保罗（巴西）'],
-    ['Europe/London', '伦敦（英国 UTC+0/+1）'],
-    ['Europe/Paris', '巴黎（法国）'],
-    ['Europe/Berlin', '柏林（德国）'],
-    ['Europe/Moscow', '莫斯科（俄罗斯）'],
-    ['Asia/Dubai', '迪拜（阿联酋）'],
-    ['Asia/Kolkata', '孟买/新德里（印度）'],
-    ['Asia/Bangkok', '曼谷（泰国）'],
-    ['Asia/Singapore', '新加坡（UTC+8）'],
-    ['Asia/Hong_Kong', '香港（UTC+8）'],
-    ['Asia/Taipei', '台北（UTC+8）'],
-    ['Asia/Shanghai', '上海/北京（UTC+8）'],
-    ['Asia/Tokyo', '东京（日本 UTC+9）'],
-    ['Asia/Seoul', '首尔（韩国 UTC+9）'],
-    ['Australia/Sydney', '悉尼（澳大利亚）'],
-    ['Pacific/Auckland', '奥克兰（新西兰）']
+    ['America/Los_Angeles', '洛杉矶 UTC-8/-7'],
+    ['America/Denver', '丹佛 UTC-7/-6'],
+    ['America/Chicago', '芝加哥 UTC-6/-5'],
+    ['America/New_York', '纽约 UTC-5/-4'],
+    ['America/Toronto', '多伦多 UTC-5/-4'],
+    ['America/Sao_Paulo', '圣保罗 UTC-3'],
+    ['Europe/London', '伦敦 UTC+0/+1'],
+    ['Europe/Paris', '巴黎 UTC+1/+2'],
+    ['Europe/Berlin', '柏林 UTC+1/+2'],
+    ['Europe/Moscow', '莫斯科 UTC+3'],
+    ['Asia/Dubai', '迪拜 UTC+4'],
+    ['Asia/Kolkata', '新德里 UTC+5:30'],
+    ['Asia/Bangkok', '曼谷 UTC+7'],
+    ['Asia/Singapore', '新加坡 UTC+8'],
+    ['Asia/Hong_Kong', '香港 UTC+8'],
+    ['Asia/Taipei', '台北 UTC+8'],
+    ['Asia/Shanghai', '上海/北京 UTC+8'],
+    ['Asia/Tokyo', '东京 UTC+9'],
+    ['Asia/Seoul', '首尔 UTC+9'],
+    ['Australia/Sydney', '悉尼 UTC+10/+11'],
+    ['Pacific/Auckland', '奥克兰 UTC+12/+13']
   ];
 
   // 语言预设：[值, 显示名, Accept-Language头, 语言列表]
@@ -211,15 +211,17 @@
 
   function updateScopeUI() {
     var isGlobal = $('mode').value === 'global';
-    $('rtcLabel').textContent = isGlobal ? 'WebRTC 模式（所有网站生效）' : 'WebRTC 模式（仅国外站生效）';
-    $('tzLabel').textContent = isGlobal ? '时区（所有网站伪装值）' : '时区（国外站伪装值）';
-    $('langLabel').textContent = isGlobal ? '语言（所有网站伪装值）' : '语言（国外站伪装值）';
+    $('modeBadge').className = isGlobal ? 'mode-pill is-global' : 'mode-pill';
+    $('modeBadgeText').textContent = isGlobal ? '全局伪装中' : '智能分流中';
+    $('rtcLabel').textContent = isGlobal ? 'WebRTC 模式（所有网站）' : 'WebRTC 模式（仅国外站）';
+    $('tzLabel').textContent = isGlobal ? '时区（所有网站）' : '时区（国外站）';
+    $('langLabel').textContent = isGlobal ? '语言（所有网站）' : '语言（国外站）';
     $('scopeHint').textContent = isGlobal
-      ? '当前为全局伪装：百度等国内网站也会使用下面的配置。'
-      : '当前为智能分流：百度等国内网站保持真实环境，下面的配置只用于国外网站。';
+      ? '所有网站（包括百度等国内站）都会使用下方配置。'
+      : '百度等国内站保持真实环境；下方配置只用于国外站。';
     $('rtcHint').textContent = isGlobal
-      ? '全局伪装下，所有网站（含国内网站）都使用上方所选 WebRTC 模式。'
-      : '智能分流下，国内网站和本地内网始终使用真实 WebRTC，视频/语音通话正常。';
+      ? '所有网站（含国内站）使用上方所选 WebRTC 模式。'
+      : '国内站与内网保持真实 WebRTC，通话正常。';
   }
 
   function save(msg) {

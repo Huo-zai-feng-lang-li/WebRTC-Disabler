@@ -1,4 +1,4 @@
-WebRTC Disabler v3.14  浏览器隐私防护扩展
+WebRTC Disabler v3.15  浏览器隐私防护扩展
 =========================================
 
 【功能】
@@ -31,7 +31,7 @@ WebRTC Disabler v3.14  浏览器隐私防护扩展
 1. 打开 chrome://extensions/（豆包浏览器同样地址）
 2. 右上角打开“开发者模式”
 3. 点“加载未打包的扩展程序”，选择本文件夹（WebRTC-Disabler）
-4. 看到 WebRTC Disabler 3.14 且无红色“错误”即成功（需 Chrome/Chromium 119+）
+4. 看到 WebRTC Disabler 3.15 且无红色“错误”即成功（需 Chrome/Chromium 119+）
 5. 点工具栏扩展图标打开设置面板
 
 【日常使用（分流代理用户）】
@@ -54,7 +54,7 @@ WebRTC Disabler v3.14  浏览器隐私防护扩展
   提前创建的 Worker 和模块 Worker 走原生实现。
 
 【文件清单】
-  manifest.json   扩展清单 v3.14（无静态 content_scripts，由后台动态注册；声明 WAR）
+  manifest.json   扩展清单 v3.15（无静态 content_scripts，由后台动态注册；声明 WAR）
   domains.js      国内/国际品牌域名名单（唯一来源，同时供页面判定与后台）
   mode-split.js / mode-global.js  注册时选定分流模式
   rtc-off.js / rtc-disable.js     关闭或彻底禁用时注册；默认伪装模式不需要额外文件
@@ -62,6 +62,7 @@ WebRTC Disabler v3.14  浏览器隐私防护扩展
   boot.js         隔离世界配置桥（storage → 一次性令牌 → spoof）
   background.js   注册两段脚本 + 串行同步 DNR 请求头 + 配置变化重注册
   popup.html/css/js  设置弹窗界面
+  DESIGN.md       弹窗视觉令牌、组件状态与设计规范
   tests/          Node vm 离线回归（5 套）+ Chrome 扩展态 E2E
   icons/          摄像头+挂锁 单图标 16/48/128
   README.md       本文件

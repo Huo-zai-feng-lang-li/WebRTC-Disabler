@@ -33,7 +33,7 @@ function makeSelect(id) {
 function makeEnv(stored = {}, ipResponse = null) {
   const ids = ['mode', 'webrtcMode', 'tz', 'geoLat', 'geoLng', 'lang', 'ipVal', 'ipFlag', 'tzAuto',
     'cityVal', 'latVal', 'lngVal', 'langAuto', 'status', 'saveBtn', 'autoBtn', 'testBtn',
-    'rtcLabel', 'tzLabel', 'langLabel', 'scopeHint', 'rtcHint'];
+    'rtcLabel', 'tzLabel', 'langLabel', 'scopeHint', 'rtcHint', 'modeBadge', 'modeBadgeText'];
   const els = {};
   ids.forEach(id => {
     els[id] = (id === 'tz' || id === 'lang') ? makeSelect(id) : {
@@ -414,14 +414,18 @@ test('P17 备用来源晚到也不会覆盖尚未保存的手动输入', async (
 test('P18 标签与说明随应用范围切换，明确区分国外站配置与所有网站配置', async () => {
   const env = makeEnv();
   await env.state.ready();
-  eq(env.els.tzLabel.textContent, '时区（国外站伪装值）');
-  assert(env.els.scopeHint.textContent.includes('只用于国外网站'));
-  eq(env.els.langLabel.textContent, '语言（国外站伪装值）');
+  eq(env.els.tzLabel.textContent, '时区（国外站）');
+  assert(env.els.scopeHint.textContent.includes('只用于国外站'));
+  eq(env.els.langLabel.textContent, '语言（国外站）');
+  eq(env.els.modeBadgeText.textContent, '智能分流中');
+  eq(env.els.modeBadge.className, 'mode-pill');
   env.els.mode.value = 'global';
   env.els.mode.listeners.change.forEach(fn => fn());
-  eq(env.els.tzLabel.textContent, '时区（所有网站伪装值）');
-  assert(env.els.scopeHint.textContent.includes('国内网站也会使用'));
-  eq(env.els.langLabel.textContent, '语言（所有网站伪装值）');
+  eq(env.els.tzLabel.textContent, '时区（所有网站）');
+  assert(env.els.scopeHint.textContent.includes('都会使用下方配置'));
+  eq(env.els.langLabel.textContent, '语言（所有网站）');
+  eq(env.els.modeBadgeText.textContent, '全局伪装中');
+  eq(env.els.modeBadge.className, 'mode-pill is-global');
 });
 
 run();
